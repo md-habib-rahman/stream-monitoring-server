@@ -8,6 +8,7 @@ const eventRoutes = require("./routes/eventRoutes");
 const authRoutes = require("./routes/authRoutes");
 const userRoutes = require("./routes/userRoutes");
 const alertRecipientRoutes = require("./routes/alertRecipientRoutes");
+const subscriptionRoutes = require("./routes/subscriptionRoutes");
 const infrastructureRoutes = require("./routes/infrastructureRoutes");
 const { createTbsRouter } = require("./routes/tbsRoutes");
 const tbsDeviceRepository = require("./repositories/tbsDeviceRepository");
@@ -83,6 +84,7 @@ io.use(async (socket, next) => {
 app.use("/api/auth", authRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api/alert-recipients", alertRecipientRoutes);
+app.use("/api/subscriptions", subscriptionRoutes);
 app.use("/api/infrastructure", infrastructureRoutes);
 app.use("/api/tbs", createTbsRouter({ manager: tbsManager }));
 app.use("/api/channels", streamRoutes);

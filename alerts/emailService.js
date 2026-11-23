@@ -1,7 +1,9 @@
 require("dotenv").config();
 
 const nodemailer = require("nodemailer");
-const { getAlertRecipients } = require("../repositories/alertRecipientRepository");
+const {
+  getAlertRecipients,
+} = require("../repositories/alertRecipientRepository");
 
 const transporter = nodemailer.createTransport({
   service: "gmail",
@@ -12,16 +14,15 @@ const transporter = nodemailer.createTransport({
   },
 });
 
-async function sendEmail(subject, html) {
+async function deliverEmail(subject, html, recipients) {
   try {
-    const recipients = (await getAlertRecipients()).map(({ email }) => email);
     if (recipients.length === 0) {
-      console.error("Email alert not sent: no alert recipients are configured.");
+      console.error("Email not sent: no recipients are configured.");
       return false;
     }
 
     const info = await transporter.sendMail({
-      from: `"HLS Monitor" <${process.env.EMAIL_USER}>`,
+      from: `"Wildroots - AutoSender" <${process.env.EMAIL_USER}>`,
 
       to: recipients,
 
@@ -35,11 +36,25 @@ async function sendEmail(subject, html) {
     return true;
   } catch (error) {
     console.error("Email error:", error.message);
-
     return false;
   }
 }
 
+async function sendEmail(subject, html) {
+  try {
+    const recipients = (await getAlertRecipients()).map(({ email }) => email);
+    return deliverEmail(subject, html, recipients);
+  } catch (error) {
+    console.error("Email recipient lookup failed:", error.message);
+    return false;
+  }
+}
+
+async function sendEmailToRecipients(subject, html, recipients) {
+  return deliverEmail(subject, html, recipients);
+}
+
 module.exports = {
   sendEmail,
+  sendEmailToRecipients,
 };

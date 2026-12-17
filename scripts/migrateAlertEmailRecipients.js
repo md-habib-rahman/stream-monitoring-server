@@ -1,6 +1,9 @@
-const fs = require("node:fs/promises");
 const path = require("node:path");
-const pool = require("../config/db");
+const prisma = require("../config/prisma");
+const {
+  executeLegacyMigration,
+  disconnectPrisma,
+} = require("./executeLegacyMigration");
 
 async function migrateAlertEmailRecipients() {
   try {
@@ -10,8 +13,7 @@ async function migrateAlertEmailRecipients() {
       "migrations",
       "20261110_alert_email_recipients.sql",
     );
-    const migration = await fs.readFile(migrationPath, "utf8");
-    await pool.query(migration);
+    await executeLegacyMigration(migrationPath);
 
     const recipients = [...new Set(
       (process.env.ALERT_EMAIL || "")
@@ -21,14 +23,10 @@ async function migrateAlertEmailRecipients() {
     )];
 
     for (const email of recipients) {
-      await pool.query(
-        `
-        INSERT INTO alert_email_recipients (email)
-        VALUES ($1)
-        ON CONFLICT ((lower(email))) DO NOTHING
-        `,
-        [email],
-      );
+      await prisma.alert_email_recipients.createMany({
+        data: [{ email }],
+        skipDuplicates: true,
+      });
     }
 
     console.log(
@@ -38,7 +36,7 @@ async function migrateAlertEmailRecipients() {
     console.error("Alert recipient migration failed:", error);
     process.exitCode = 1;
   } finally {
-    await pool.end();
+    await disconnectPrisma();
   }
 }
 

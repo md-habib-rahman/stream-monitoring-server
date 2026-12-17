@@ -15,11 +15,17 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v5
         with:
-          node-version: "22" # Or match your server's Node version
+          node-version: "22.12"
           cache: "npm"
 
       - name: Verify clean dependency install
-        run: npm ci
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          npm ci
+          npm run prisma:validate
+          npm run prisma:generate
+          npm test
 
   deploy:
     needs: verify
@@ -43,6 +49,11 @@ jobs:
             git fetch origin main
             git reset --hard origin/main
 
-            npm ci --omit=dev
+            npm ci
+            npm run prisma:generate
+            npm run migrate:infrastructure
+            npm run migrate:infrastructure-incidents
+            npm run migrate:channel-pings
+            npm prune --omit=dev
 
             pm2 restart hls-monitor --update-env

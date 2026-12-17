@@ -1,109 +1,66 @@
-const pool = require("../config/db");
+const prisma = require("../config/prisma");
 
 async function createEvent(event) {
-  const result = await pool.query(
-    `
-    INSERT INTO channel_events
-    (
-      channel_id,
-      event_type,
-      previous_status,
-      current_status,
-      bitrate,
-      message
-    )
-    VALUES
-    (
-      $1,$2,$3,$4,$5,$6
-    )
-    RETURNING *
-    `,
-    [
-      event.channel_id,
-      event.event_type,
-      event.previous_status,
-      event.current_status,
-      event.bitrate,
-      event.message,
-    ],
-  );
-
-  return result.rows[0];
+  return prisma.channel_events.create({
+    data: {
+      channel_id: event.channel_id,
+      event_type: event.event_type,
+      previous_status: event.previous_status,
+      current_status: event.current_status,
+      bitrate: event.bitrate,
+      message: event.message,
+    },
+  });
 }
 
 async function getEvents(page = 1, limit = 50, filters = {}) {
   const offset = (page - 1) * limit;
 
-  const conditions = [];
-  const values = [];
-
-  let idx = 1;
-
-  if (filters.channelId) {
-    conditions.push(`e.channel_id = $${idx++}`);
-    values.push(filters.channelId);
-  }
-
-  if (filters.location) {
-    conditions.push(`c.location = $${idx++}`);
-    values.push(filters.location);
-  }
-
-  if (filters.broadcaster) {
-    conditions.push(`c.broadcaster = $${idx++}`);
-    values.push(filters.broadcaster);
-  }
-
-  if (filters.status) {
-    conditions.push(`e.current_status = $${idx++}`);
-    values.push(filters.status);
-  }
-
+  const where = {};
+  if (filters.channelId) where.channel_id = Number(filters.channelId);
+  if (filters.status) where.current_status = filters.status;
   if (filters.from) {
-    conditions.push(`e.created_at >= $${idx++}`);
-    values.push(filters.from);
+    const from = new Date(filters.from);
+    if (!Number.isNaN(from.getTime())) {
+      where.created_at = { ...(where.created_at || {}), gte: from };
+    }
   }
-
   if (filters.to) {
-    conditions.push(`e.created_at <= $${idx++}`);
-    values.push(`${filters.to} 23:59:59`);
+    const to = new Date(`${filters.to}T23:59:59`);
+    if (!Number.isNaN(to.getTime())) {
+      where.created_at = { ...(where.created_at || {}), lte: to };
+    }
+  }
+  if (filters.location || filters.broadcaster) {
+    where.channels = {};
+    if (filters.location) where.channels.location = filters.location;
+    if (filters.broadcaster) where.channels.broadcaster = filters.broadcaster;
   }
 
-  const whereClause =
-    conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
-
-  const query = `
-    SELECT
-      e.*,
-      c.name AS channel_name,
-      c.location,
-      c.broadcaster
-    FROM channel_events e
-    JOIN channels c
-      ON c.id = e.channel_id
-    ${whereClause}
-    ORDER BY e.created_at DESC
-    LIMIT $${idx++}
-    OFFSET $${idx++}
-  `;
-
-  const queryValues = [...values, limit, offset];
-
-  const eventsResult = await pool.query(query, queryValues);
-
-  const countQuery = `
-    SELECT COUNT(*) AS total
-    FROM channel_events e
-    JOIN channels c
-      ON c.id = e.channel_id
-    ${whereClause}
-  `;
-
-  const countResult = await pool.query(countQuery, values);
+  const [events, total] = await prisma.$transaction([
+    prisma.channel_events.findMany({
+      where,
+      include: {
+        channels: {
+          select: { name: true, location: true, broadcaster: true },
+        },
+      },
+      orderBy: { created_at: "desc" },
+      take: limit,
+      skip: offset,
+    }),
+    prisma.channel_events.count({ where }),
+  ]);
 
   return {
-    events: eventsResult.rows,
-    total: Number(countResult.rows[0].total),
+    events: events.map((event) => ({
+      ...event,
+      channel_name: event.channels?.name,
+      location: event.channels?.location,
+      broadcaster: event.channels?.broadcaster,
+      channels: undefined,
+    })),
+    total,
   };
 }
 

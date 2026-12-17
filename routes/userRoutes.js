@@ -24,7 +24,7 @@ function parseUserId(value) {
 }
 
 function handleError(res, error) {
-  if (error.code === "23505") {
+  if (error.code === "23505" || error.code === "P2002") {
     return res.status(409).json({ error: "Username already exists" });
   }
 

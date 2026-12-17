@@ -101,10 +101,10 @@ function publicDevice(device) {
 }
 
 function handleRepositoryError(error, res, operation) {
-  if (error.code === "23505") {
+  if (error.code === "23505" || error.code === "P2002") {
     return res.status(409).json({ error: "A TBS device with that id already exists" });
   }
-  if (["23503", "23514"].includes(error.code)) {
+  if (["23503", "23514", "P2003", "P2000"].includes(error.code)) {
     return res.status(400).json({ error: "Invalid related or constrained value" });
   }
   console.error(`${operation} failed:`, error);

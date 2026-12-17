@@ -1,4 +1,4 @@
-const pool = require("../config/db");
+const prisma = require("../config/prisma");
 
 async function createCommandLog({
   tbsDeviceId,
@@ -9,40 +9,37 @@ async function createCommandLog({
   mod,
   requestedBy,
 }) {
-  const result = await pool.query(
-    `
-    INSERT INTO tbs_command_log
-      (tbs_device_id, tbs_device_name, channel_id, mapping_label, tbs_mid, tbs_mod, command, requested_by)
-    VALUES ($1, $2, $3, $4, $5, $6, 'kill', $7)
-    RETURNING id
-    `,
-    [
-      tbsDeviceId,
-      tbsDeviceName,
-      channelId ?? null,
-      mappingLabel ?? null,
-      mid,
-      mod,
-      requestedBy,
-    ],
-  );
-  return result.rows[0];
+  return prisma.tbs_command_log.create({
+    data: {
+      tbs_device_id: tbsDeviceId,
+      tbs_device_name: tbsDeviceName,
+      channel_id: channelId ?? null,
+      mapping_label: mappingLabel ?? null,
+      tbs_mid: mid,
+      tbs_mod: mod,
+      command: "kill",
+      requested_by: requestedBy,
+    },
+    select: { id: true },
+  });
 }
 
 async function completeCommandLog(id, { status, resultSummary, errorSummary }) {
-  const result = await pool.query(
-    `
-    UPDATE tbs_command_log
-    SET status = $1,
-        result_summary = $2,
-        error_summary = $3,
-        completed_at = NOW()
-    WHERE id = $4
-    `,
-    [status, resultSummary ?? null, errorSummary ?? null, id],
-  );
-  if (result.rowCount !== 1) {
-    throw new Error(`TBS command log entry not found: ${id}`);
+  try {
+    await prisma.tbs_command_log.update({
+      where: { id },
+      data: {
+        status,
+        result_summary: resultSummary ?? null,
+        error_summary: errorSummary ?? null,
+        completed_at: new Date(),
+      },
+    });
+  } catch (error) {
+    if (error?.code === "P2025") {
+      throw new Error(`TBS command log entry not found: ${id}`);
+    }
+    throw error;
   }
 }
 

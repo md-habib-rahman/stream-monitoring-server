@@ -1,9 +1,14 @@
 require("dotenv").config();
 
-const pool = require("../config/db");
+const prisma = require("../config/prisma");
 const repository = require("./repository");
 const { runCheck } = require("./checkRunner");
 const { mapWithConcurrency } = require("./concurrency");
+const {
+  notifyIncidentOpened,
+  notifyIncidentRecovered,
+  notifyIncidentReminder,
+} = require("./notifier");
 
 function readPositiveInteger(name, defaultValue, maximum = Number.MAX_SAFE_INTEGER) {
   const value = Number(process.env[name] || defaultValue);
@@ -20,16 +25,31 @@ async function checkItem(item, timeoutMs) {
     timeoutMs,
   );
   const checkedAt = new Date();
+  let updatedState;
   try {
-    const updatedState = await repository.recordCheck(item, result, checkedAt);
-    if (updatedState.transition) {
-      console.log(
-        `[Infrastructure state] ${item.target_name} / ${item.name}: ${updatedState.transition.previousState} -> ${updatedState.transition.currentState}`,
-      );
-    }
+    updatedState = await repository.recordCheck(item, result, checkedAt);
   } catch (error) {
     console.error(
       `[Infrastructure result save failed] ${item.target_name} / ${item.name}:`,
+      error,
+    );
+    return;
+  }
+
+  if (updatedState.transition) {
+    console.log(
+      `[Infrastructure state] ${item.target_name} / ${item.name}: ${updatedState.transition.previousState} -> ${updatedState.transition.currentState}`,
+    );
+  }
+  try {
+    if (updatedState.incidentEvent?.type === "opened") {
+      await notifyIncidentOpened(updatedState.incidentEvent.incident);
+    } else if (updatedState.incidentEvent?.type === "recovered") {
+      await notifyIncidentRecovered(updatedState.incidentEvent.incident);
+    }
+  } catch (error) {
+    console.error(
+      `[Infrastructure notification failed] ${item.target_name} / ${item.name}:`,
       error,
     );
   }
@@ -48,8 +68,14 @@ async function startPoller() {
     7,
     3650,
   );
+  const reminderMinutes = readPositiveInteger(
+    "INFRA_CRITICAL_REMINDER_MINUTES",
+    30,
+    10080,
+  );
   let stopping = false;
   let lastPruneAt = 0;
+  let lastReminderCheckAt = 0;
   const stop = () => {
     stopping = true;
   };
@@ -78,6 +104,22 @@ async function startPoller() {
           checkItem(item, timeoutMs),
         );
 
+        if (now - lastReminderCheckAt >= 60000) {
+          const reminders =
+            await repository.claimDueReminders(reminderMinutes);
+          await mapWithConcurrency(reminders, concurrency, async (incident) => {
+            try {
+              await notifyIncidentReminder(incident);
+            } catch (error) {
+              console.error(
+                `[Infrastructure reminder failed] incident #${incident.id}:`,
+                error,
+              );
+            }
+          });
+          lastReminderCheckAt = Date.now();
+        }
+
         if (now - lastPruneAt >= 86400000) {
           const removed = await repository.pruneCheckResults(retentionDays);
           lastPruneAt = Date.now();
@@ -99,7 +141,7 @@ async function startPoller() {
   } finally {
     process.removeListener("SIGINT", stop);
     process.removeListener("SIGTERM", stop);
-    await pool.end();
+    await prisma.$disconnect();
     console.log("[Infrastructure poller] stopped");
   }
 }

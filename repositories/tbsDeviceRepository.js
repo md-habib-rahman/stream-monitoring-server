@@ -1,43 +1,45 @@
-const pool = require("../config/db");
+const prisma = require("../config/prisma");
 const {
   decryptCredentials,
   encryptCredentials,
 } = require("../services/tbs/credentials");
 
-const PUBLIC_COLUMNS = `
-  id, name, host, is_active, created_at, updated_at
-`;
+const PUBLIC_SELECT = {
+  id: true,
+  name: true,
+  host: true,
+  is_active: true,
+  created_at: true,
+  updated_at: true,
+};
 
 async function listDevices() {
-  const result = await pool.query(`
-    SELECT ${PUBLIC_COLUMNS}
-    FROM tbs_devices
-    ORDER BY name, id
-  `);
-  return result.rows;
+  return prisma.tbs_devices.findMany({
+    select: PUBLIC_SELECT,
+    orderBy: [{ name: "asc" }, { id: "asc" }],
+  });
 }
 
 async function getDevice(id) {
-  const result = await pool.query(
-    `
-    SELECT ${PUBLIC_COLUMNS}
-    FROM tbs_devices
-    WHERE id = $1
-    `,
-    [id],
-  );
-  return result.rows[0] || null;
+  return prisma.tbs_devices.findUnique({
+    where: { id },
+    select: PUBLIC_SELECT,
+  });
 }
 
 async function listActiveDevicesWithCredentials() {
-  const result = await pool.query(`
-    SELECT id, name, host, credentials_ciphertext
-    FROM tbs_devices
-    WHERE is_active IS TRUE
-    ORDER BY name, id
-  `);
+  const devices = await prisma.tbs_devices.findMany({
+    where: { is_active: true },
+    select: {
+      id: true,
+      name: true,
+      host: true,
+      credentials_ciphertext: true,
+    },
+    orderBy: [{ name: "asc" }, { id: "asc" }],
+  });
 
-  return result.rows.map(({ credentials_ciphertext, ...device }) => ({
+  return devices.map(({ credentials_ciphertext, ...device }) => ({
     ...device,
     ...decryptCredentials(credentials_ciphertext),
   }));
@@ -48,22 +50,16 @@ async function createDevice(device) {
     username: device.username,
     password: device.password,
   });
-  const result = await pool.query(
-    `
-    INSERT INTO tbs_devices
-      (id, name, host, credentials_ciphertext, is_active)
-    VALUES ($1, $2, $3, $4, $5)
-    RETURNING ${PUBLIC_COLUMNS}
-    `,
-    [
-      device.id,
-      device.name,
-      device.host,
-      credentialsCiphertext,
-      device.is_active,
-    ],
-  );
-  return result.rows[0];
+  return prisma.tbs_devices.create({
+    data: {
+      id: device.id,
+      name: device.name,
+      host: device.host,
+      credentials_ciphertext: credentialsCiphertext,
+      is_active: device.is_active,
+    },
+    select: PUBLIC_SELECT,
+  });
 }
 
 async function updateDevice(id, device) {
@@ -73,62 +69,47 @@ async function updateDevice(id, device) {
     throw new Error("TBS username and password must be updated together");
   }
 
-  const result = await pool.query(
-    `
-    UPDATE tbs_devices
-    SET name = COALESCE($1, name),
-        host = COALESCE($2, host),
-        credentials_ciphertext = COALESCE($3, credentials_ciphertext),
-        is_active = COALESCE($4, is_active),
-        updated_at = NOW()
-    WHERE id = $5
-    RETURNING ${PUBLIC_COLUMNS}
-    `,
-    [
-      device.name ?? null,
-      device.host ?? null,
-      !hasUsername
-        ? null
-        : encryptCredentials({
+  const data = {
+    ...(device.name !== undefined ? { name: device.name } : {}),
+    ...(device.host !== undefined ? { host: device.host } : {}),
+    ...(device.is_active !== undefined ? { is_active: device.is_active } : {}),
+    ...(hasUsername
+      ? {
+          credentials_ciphertext: encryptCredentials({
             username: device.username,
             password: device.password,
           }),
-      device.is_active ?? null,
-      id,
-    ],
-  );
-  return result.rows[0] || null;
+        }
+      : {}),
+    updated_at: new Date(),
+  };
+
+  try {
+    return await prisma.tbs_devices.update({
+      where: { id },
+      data,
+      select: PUBLIC_SELECT,
+    });
+  } catch (error) {
+    if (error?.code === "P2025") return null;
+    throw error;
+  }
 }
 
 async function deleteDevice(id) {
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    const device = await client.query(
-      "SELECT id FROM tbs_devices WHERE id = $1 FOR UPDATE",
-      [id],
-    );
-    if (device.rowCount === 0) {
-      await client.query("ROLLBACK");
-      return false;
-    }
+  return prisma.$transaction(async (transaction) => {
+    const device = await transaction.tbs_devices.findUnique({
+      where: { id },
+      select: { id: true },
+    });
+    if (!device) return false;
 
-    await client.query(
-      `
-      DELETE FROM channel_tbs_mappings
-      WHERE tbs_device_id = $1
-      `,
-      [id],
-    );
-    await client.query("DELETE FROM tbs_devices WHERE id = $1", [id]);
-    await client.query("COMMIT");
+    await transaction.channel_tbs_mappings.deleteMany({
+      where: { tbs_device_id: id },
+    });
+    await transaction.tbs_devices.delete({ where: { id } });
     return true;
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-  }
+  });
 }
 
 module.exports = {

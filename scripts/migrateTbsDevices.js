@@ -1,6 +1,8 @@
-const fs = require("node:fs/promises");
 const path = require("node:path");
-const pool = require("../config/db");
+const {
+  executeLegacyMigration,
+  disconnectPrisma,
+} = require("./executeLegacyMigration");
 
 async function migrateTbsDevices() {
   try {
@@ -9,16 +11,16 @@ async function migrateTbsDevices() {
       "20261116_tbs_devices_and_mapping.sql",
       "20261117_tbs_channel_mappings.sql",
     ]) {
-      const migrationPath = path.join(migrationDirectory, migrationName);
-      const migration = await fs.readFile(migrationPath, "utf8");
-      await pool.query(migration);
+      await executeLegacyMigration(
+        path.join(migrationDirectory, migrationName),
+      );
       console.log(`${migrationName} completed.`);
     }
   } catch (error) {
     console.error("TBS devices and channel mapping migration failed:", error);
     process.exitCode = 1;
   } finally {
-    await pool.end();
+    await disconnectPrisma();
   }
 }
 

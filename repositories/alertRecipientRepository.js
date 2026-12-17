@@ -1,40 +1,47 @@
-const pool = require("../config/db");
+const prisma = require("../config/prisma");
 
 async function getAlertRecipients() {
-  const result = await pool.query(`
-    SELECT id, email, created_at
-    FROM alert_email_recipients
-    ORDER BY email
-  `);
-
-  return result.rows;
+  return prisma.alert_email_recipients.findMany({
+    select: {
+      id: true,
+      email: true,
+      created_at: true,
+    },
+    orderBy: {
+      email: "asc",
+    },
+  });
 }
 
 async function addAlertRecipient(email) {
-  const result = await pool.query(
-    `
-    INSERT INTO alert_email_recipients (email)
-    VALUES ($1)
-    ON CONFLICT ((lower(email))) DO NOTHING
-    RETURNING id, email, created_at
-    `,
-    [email],
-  );
+  const normalizedEmail = email.trim().toLowerCase();
+  const existing = await prisma.alert_email_recipients.findFirst({
+    where: { email: normalizedEmail },
+    select: { id: true },
+  });
+  if (existing) return null;
 
-  return result.rows[0] || null;
+  try {
+    return await prisma.alert_email_recipients.create({
+      data: { email: normalizedEmail },
+      select: {
+        id: true,
+        email: true,
+        created_at: true,
+      },
+    });
+  } catch (error) {
+    if (error?.code === "P2002") return null;
+    throw error;
+  }
 }
 
 async function deleteAlertRecipient(id) {
-  const result = await pool.query(
-    `
-    DELETE FROM alert_email_recipients
-    WHERE id = $1
-    RETURNING id
-    `,
-    [id],
-  );
+  const result = await prisma.alert_email_recipients.deleteMany({
+    where: { id },
+  });
 
-  return result.rowCount > 0;
+  return result.count > 0;
 }
 
 module.exports = {

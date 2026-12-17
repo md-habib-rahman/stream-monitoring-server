@@ -122,7 +122,7 @@ router.put(
       }
       return res.json(recipient);
     } catch (error) {
-      if (error.code === "23505") {
+      if (error.code === "23505" || error.code === "P2002") {
         return res.status(409).json({ error: "Email address is already listed" });
       }
       console.error("Failed to update subscription report recipient:", error);

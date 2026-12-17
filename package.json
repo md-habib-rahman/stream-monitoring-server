@@ -10,10 +10,17 @@
     "dev:infra": "nodemon infrastructure/poller.js",
     "infra:poller": "node infrastructure/poller.js",
     "infra:simulate": "node infrastructure/simulate.js",
+    "prisma:generate": "prisma generate",
+    "prisma:validate": "prisma validate",
+    "prisma:migrate-status": "prisma migrate status",
+    "prisma:migrate-deploy": "prisma migrate deploy",
+    "create-admin": "node scripts/createAdmin.js",
     "migrate:user-roles": "node scripts/migrateUserRoles.js",
     "migrate:alert-recipients": "node scripts/migrateAlertEmailRecipients.js",
     "migrate:subscription-reporting": "node scripts/migrateSubscriptionReporting.js",
     "migrate:infrastructure": "node scripts/migrateInfrastructure.js",
+    "migrate:infrastructure-incidents": "node scripts/migrateInfrastructureIncidents.js",
+    "migrate:channel-pings": "node scripts/migrateChannelPings.js",
     "migrate:tbs-devices": "node scripts/migrateTbsDevices.js"
   },
   "keywords": [],
@@ -34,10 +41,14 @@
     "multer": "^2.2.0",
     "node-cron": "^4.4.1",
     "nodemailer": "^9.0.1",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
     "pg": "^8.21.0",
     "socket.io": "^4.8.3"
   },
   "devDependencies": {
-    "nodemon": "^3.1.14"
+    "nodemon": "^3.1.14",
+    "prisma": "7.10.1",
+    "tsx": "4.23.16"
   }
 }

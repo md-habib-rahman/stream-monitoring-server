@@ -1,163 +1,149 @@
-const pool = require("../config/db");
+const prisma = require("../config/prisma");
+
+function formatDate(date) {
+  return date.toISOString().slice(0, 10);
+}
+
+function parseDateOnly(value) {
+  if (value instanceof Date) return new Date(Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate()));
+  if (typeof value !== "string") return null;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function subtractDays(date, days) {
+  return new Date(date.getTime() - days * 86400000);
+}
+
+function getMonthStart(date) {
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1));
+}
+
+async function buildReportData(reportDate, includeUpdatedAt) {
+  const previousDate = subtractDays(reportDate, 1);
+  const monthStart = getMonthStart(reportDate);
+
+  const [currentRow, previousRow, monthAggregate, records] = await prisma.$transaction([
+    prisma.daily_subscription_counts.findUnique({
+      where: { subscription_date: reportDate },
+    }),
+    prisma.daily_subscription_counts.findUnique({
+      where: { subscription_date: previousDate },
+    }),
+    prisma.daily_subscription_counts.aggregate({
+      where: {
+        subscription_date: {
+          gte: monthStart,
+          lte: reportDate,
+        },
+      },
+      _sum: { active_count: true },
+      _count: { subscription_date: true },
+    }),
+    prisma.daily_subscription_counts.findMany({
+      where: {
+        subscription_date: {
+          gte: monthStart,
+          lte: reportDate,
+        },
+      },
+      orderBy: { subscription_date: includeUpdatedAt ? "desc" : "asc" },
+    }),
+  ]);
+
+  const reportRecords = records.map((record) => ({
+    date: formatDate(record.subscription_date),
+    count: record.active_count,
+    ...(includeUpdatedAt ? { updated_at: record.updated_at } : {}),
+  }));
+
+  return {
+    report_date: formatDate(reportDate),
+    current_count: currentRow?.active_count ?? null,
+    previous_count: previousRow?.active_count ?? null,
+    month_to_date_sum: monthAggregate._sum.active_count ?? 0,
+    ...(includeUpdatedAt
+      ? { entries: Number(monthAggregate._count.subscription_date || 0) }
+      : {}),
+    records: reportRecords,
+  };
+}
 
 async function getSummary() {
-  const result = await pool.query(`
-    WITH today AS (
-      SELECT CURRENT_DATE AS report_date
-    )
-    SELECT
-      today.report_date::text AS report_date,
-      current_day.active_count AS current_count,
-      previous_day.active_count AS previous_count,
-      COALESCE(month_counts.month_to_date_sum, 0) AS month_to_date_sum,
-      COALESCE(month_counts.entries, 0)::integer AS entries,
-      COALESCE(
-        json_agg(
-          json_build_object(
-            'date', counts.subscription_date::text,
-            'count', counts.active_count,
-            'updated_at', counts.updated_at
-          )
-          ORDER BY counts.subscription_date DESC
-        ) FILTER (WHERE counts.subscription_date IS NOT NULL),
-        '[]'::json
-      ) AS records
-    FROM today
-    LEFT JOIN daily_subscription_counts current_day
-      ON current_day.subscription_date = today.report_date
-    LEFT JOIN daily_subscription_counts previous_day
-      ON previous_day.subscription_date = today.report_date - 1
-    LEFT JOIN LATERAL (
-      SELECT
-        SUM(active_count) AS month_to_date_sum,
-        COUNT(*) AS entries
-      FROM daily_subscription_counts
-      WHERE subscription_date >= date_trunc('month', today.report_date)::date
-        AND subscription_date <= today.report_date
-    ) month_counts ON TRUE
-    LEFT JOIN daily_subscription_counts counts
-      ON counts.subscription_date >= date_trunc('month', today.report_date)::date
-      AND counts.subscription_date <= today.report_date
-    GROUP BY
-      today.report_date,
-      current_day.active_count,
-      previous_day.active_count,
-      month_counts.month_to_date_sum,
-      month_counts.entries
-  `);
-
-  return result.rows[0];
+  const [today] = await prisma.$queryRaw`
+    SELECT CURRENT_DATE::text AS report_date
+  `;
+  const reportDate = parseDateOnly(today.report_date);
+  if (!reportDate) throw new Error("Unable to determine subscription report date");
+  return buildReportData(reportDate, true);
 }
 
 async function saveCount(date, count) {
-  const result = await pool.query(
-    `
-    INSERT INTO daily_subscription_counts (subscription_date, active_count)
-    VALUES ($1::date, $2)
-    ON CONFLICT (subscription_date)
-    DO UPDATE SET
-      active_count = EXCLUDED.active_count,
-      updated_at = NOW()
-    RETURNING subscription_date::text AS date, active_count AS count, updated_at
-    `,
-    [date, count],
-  );
+  const subscriptionDate = parseDateOnly(date);
+  if (!subscriptionDate) throw new Error("Invalid subscription date");
 
-  return result.rows[0];
+  const result = await prisma.daily_subscription_counts.upsert({
+    where: { subscription_date: subscriptionDate },
+    update: { active_count: count, updated_at: new Date() },
+    create: { subscription_date: subscriptionDate, active_count: count },
+  });
+
+  return {
+    date: formatDate(result.subscription_date),
+    count: result.active_count,
+    updated_at: result.updated_at,
+  };
 }
 
 async function getReportData(date) {
-  const result = await pool.query(
-    `
-    WITH selected_date AS (
-      SELECT $1::date AS report_date
-    )
-    SELECT
-      selected_date.report_date::text AS report_date,
-      current_day.active_count AS current_count,
-      previous_day.active_count AS previous_count,
-      COALESCE(month_counts.month_to_date_sum, 0) AS month_to_date_sum,
-      COALESCE(
-        json_agg(
-          json_build_object(
-            'date', counts.subscription_date::text,
-            'count', counts.active_count
-          )
-          ORDER BY counts.subscription_date
-        ) FILTER (WHERE counts.subscription_date IS NOT NULL),
-        '[]'::json
-      ) AS records
-    FROM selected_date
-    LEFT JOIN daily_subscription_counts current_day
-      ON current_day.subscription_date = selected_date.report_date
-    LEFT JOIN daily_subscription_counts previous_day
-      ON previous_day.subscription_date = selected_date.report_date - 1
-    LEFT JOIN LATERAL (
-      SELECT SUM(active_count) AS month_to_date_sum
-      FROM daily_subscription_counts
-      WHERE subscription_date >= date_trunc('month', selected_date.report_date)::date
-        AND subscription_date <= selected_date.report_date
-    ) month_counts ON TRUE
-    LEFT JOIN daily_subscription_counts counts
-      ON counts.subscription_date >= date_trunc('month', selected_date.report_date)::date
-      AND counts.subscription_date <= selected_date.report_date
-    GROUP BY
-      selected_date.report_date,
-      current_day.active_count,
-      previous_day.active_count,
-      month_counts.month_to_date_sum
-    `,
-    [date],
-  );
-
-  return result.rows[0];
+  const reportDate = parseDateOnly(date);
+  if (!reportDate) throw new Error("Invalid subscription date");
+  return buildReportData(reportDate, false);
 }
 
 async function getReportRecipients() {
-  const result = await pool.query(`
-    SELECT id, email, created_at
-    FROM subscription_report_recipients
-    ORDER BY email
-  `);
-  return result.rows;
+  return prisma.subscription_report_recipients.findMany({
+    select: { id: true, email: true, created_at: true },
+    orderBy: { email: "asc" },
+  });
 }
 
 async function addReportRecipient(email) {
-  const result = await pool.query(
-    `
-    INSERT INTO subscription_report_recipients (email)
-    VALUES ($1)
-    ON CONFLICT ((lower(email))) DO NOTHING
-    RETURNING id, email, created_at
-    `,
-    [email],
-  );
-  return result.rows[0] || null;
+  const normalizedEmail = email.trim().toLowerCase();
+  const existing = await prisma.subscription_report_recipients.findFirst({
+    where: { email: normalizedEmail },
+  });
+  if (existing) return null;
+
+  try {
+    return await prisma.subscription_report_recipients.create({
+      data: { email: normalizedEmail },
+      select: { id: true, email: true, created_at: true },
+    });
+  } catch (error) {
+    if (error?.code === "P2002") return null;
+    throw error;
+  }
 }
 
 async function updateReportRecipient(id, email) {
-  const result = await pool.query(
-    `
-    UPDATE subscription_report_recipients
-    SET email = $2
-    WHERE id = $1
-    RETURNING id, email, created_at
-    `,
-    [id, email],
-  );
-  return result.rows[0] || null;
+  try {
+    return await prisma.subscription_report_recipients.update({
+      where: { id },
+      data: { email: email.trim().toLowerCase() },
+      select: { id: true, email: true, created_at: true },
+    });
+  } catch (error) {
+    if (error?.code === "P2025") return null;
+    throw error;
+  }
 }
 
 async function deleteReportRecipient(id) {
-  const result = await pool.query(
-    `
-    DELETE FROM subscription_report_recipients
-    WHERE id = $1
-    RETURNING id
-    `,
-    [id],
-  );
-  return result.rowCount > 0;
+  const result = await prisma.subscription_report_recipients.deleteMany({
+    where: { id },
+  });
+  return result.count > 0;
 }
 
 module.exports = {

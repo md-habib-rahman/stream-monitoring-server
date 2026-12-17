@@ -1,12 +1,87 @@
 const express = require("express");
+const { timingSafeEqual } = require("node:crypto");
 const authenticatedToken = require("../middleware/authMiddleware");
 const requireRoles = require("../middleware/requireRoles");
 const repository = require("../infrastructure/repository");
+const {
+  answerCallbackQuery,
+  removeInlineKeyboard,
+} = require("../alerts/telegramService");
 
 const router = express.Router();
 const TARGET_TYPES = new Set(["router", "switch", "server", "service", "other"]);
 const CHECK_TYPES = new Set(["icmp", "tcp", "http", "dns", "tls"]);
 const DNS_RECORD_TYPES = new Set(["A", "AAAA", "CNAME", "MX", "NS", "TXT"]);
+
+router.post("/telegram/webhook", async (req, res) => {
+  const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
+  const providedSecret = req.get("x-telegram-bot-api-secret-token") || "";
+  if (!expectedSecret) {
+    return res.status(503).json({ error: "Telegram webhook is not configured" });
+  }
+  const expected = Buffer.from(expectedSecret);
+  const provided = Buffer.from(providedSecret);
+  if (
+    expected.length !== provided.length ||
+    !timingSafeEqual(expected, provided)
+  ) {
+    return res.status(403).json({ error: "Invalid webhook secret" });
+  }
+
+  const callback = req.body?.callback_query;
+  const parsedCallback = /^infra_ack:(\d+)$/.exec(callback?.data || "");
+  if (!callback?.id || !parsedCallback) return res.sendStatus(200);
+
+  const allowedUserIds = new Set(
+    (process.env.INFRA_TELEGRAM_ACK_USER_IDS || "")
+      .split(",")
+      .map((id) => id.trim())
+      .filter(Boolean),
+  );
+  const telegramUserId = String(callback.from?.id || "");
+  if (!allowedUserIds.has(telegramUserId)) {
+    await answerCallbackQuery(callback.id, "You are not allowed to acknowledge incidents.");
+    return res.sendStatus(200);
+  }
+
+  try {
+    const userName = [callback.from.first_name, callback.from.last_name]
+      .filter(Boolean)
+      .join(" ");
+    const acknowledgedBy = userName
+      ? `Telegram: ${userName} (${telegramUserId})`
+      : `Telegram: ${telegramUserId}`;
+    const incident = await repository.acknowledgeIncident(
+      parsedCallback[1],
+      acknowledgedBy.slice(0, 160),
+    );
+    if (!incident) {
+      await answerCallbackQuery(callback.id, "Incident is already acknowledged or resolved.");
+      return res.sendStatus(200);
+    }
+
+    await repository.recordNotification({
+      incidentId: incident.id,
+      itemId: incident.item_id,
+      notificationType: "acknowledged",
+      channel: "telegram",
+      succeeded: true,
+    });
+    await Promise.all([
+      answerCallbackQuery(callback.id, "Incident acknowledged."),
+      callback.message?.chat?.id && callback.message?.message_id
+        ? removeInlineKeyboard(
+            callback.message.chat.id,
+            callback.message.message_id,
+          )
+        : Promise.resolve(true),
+    ]);
+    return res.sendStatus(200);
+  } catch (error) {
+    console.error("Failed to process Telegram infrastructure acknowledgement:", error);
+    return res.status(500).json({ error: "Failed to acknowledge incident" });
+  }
+});
 
 router.use(authenticatedToken, requireRoles("SUPER_ADMIN"));
 
@@ -112,6 +187,10 @@ function parseItem(body = {}) {
 
   const checkConfig = body.check_config ?? {};
   const thresholds = body.thresholds ?? {};
+  const severity = body.severity ?? "critical";
+  if (!["critical", "warning"].includes(severity)) {
+    return { error: "severity must be critical or warning" };
+  }
   if (!isRecord(checkConfig) || !isRecord(thresholds)) {
     return { error: "check_config and thresholds must be JSON objects" };
   }
@@ -172,14 +251,20 @@ function parseItem(body = {}) {
       success_threshold: successThreshold,
       thresholds,
       enabled: body.enabled ?? true,
+      severity,
     },
   };
 }
 
 function handleRepositoryError(error, res, operation) {
-  if (["23505", "23503", "23514"].includes(error.code)) {
-    return res.status(error.code === "23505" ? 409 : 400).json({
-      error: error.code === "23505" ? "A conflicting record already exists" : "Invalid related or constrained value",
+  if (["23505", "23503", "23514", "P2002", "P2003", "P2000"].includes(error.code)) {
+    return res.status(
+      error.code === "23505" || error.code === "P2002" ? 409 : 400,
+    ).json({
+      error:
+        error.code === "23505" || error.code === "P2002"
+          ? "A conflicting record already exists"
+          : "Invalid related or constrained value",
     });
   }
   console.error(`${operation} failed:`, error);
@@ -191,6 +276,49 @@ router.get("/targets", async (req, res) => {
     res.json(await repository.listTargets());
   } catch (error) {
     handleRepositoryError(error, res, "Loading infrastructure targets");
+  }
+});
+
+router.get("/incidents/open", async (req, res) => {
+  try {
+    res.json(await repository.listOpenIncidents());
+  } catch (error) {
+    handleRepositoryError(error, res, "Loading open infrastructure incidents");
+  }
+});
+
+router.get("/notifications", async (req, res) => {
+  try {
+    res.json(await repository.listRecentNotifications());
+  } catch (error) {
+    handleRepositoryError(error, res, "Loading infrastructure notifications");
+  }
+});
+
+router.post("/incidents/:id/acknowledge", async (req, res) => {
+  const id = parseId(req.params.id);
+  if (!id) return res.status(400).json({ error: "Invalid incident ID" });
+
+  try {
+    const incident = await repository.acknowledgeIncident(
+      id,
+      req.user.username || `User ${req.user.id}`,
+    );
+    if (!incident) {
+      return res.status(409).json({
+        error: "Incident is already acknowledged or resolved",
+      });
+    }
+    await repository.recordNotification({
+      incidentId: incident.id,
+      itemId: incident.item_id,
+      notificationType: "acknowledged",
+      channel: "dashboard",
+      succeeded: true,
+    });
+    return res.json(incident);
+  } catch (error) {
+    return handleRepositoryError(error, res, "Acknowledging infrastructure incident");
   }
 });
 

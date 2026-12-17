@@ -87,9 +87,9 @@ function createStreamRouter({
       });
       return res.status(201).json(channel);
     } catch (error) {
-      return res.status(error.code === "23503" ? 400 : 500).json({
+      return res.status(error.code === "23503" || error.code === "P2003" ? 400 : 500).json({
         error:
-          error.code === "23503"
+          error.code === "23503" || error.code === "P2003"
             ? "TBS device does not exist"
             : error.message,
       });
@@ -126,9 +126,9 @@ function createStreamRouter({
       if (!channel) return res.status(404).json({ error: "Channel not found" });
       return res.json(channel);
     } catch (error) {
-      return res.status(error.code === "23503" ? 400 : 500).json({
+      return res.status(error.code === "23503" || error.code === "P2003" ? 400 : 500).json({
         error:
-          error.code === "23503"
+          error.code === "23503" || error.code === "P2003"
             ? "TBS device does not exist"
             : error.message,
       });

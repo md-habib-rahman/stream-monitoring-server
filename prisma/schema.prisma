@@ -1,0 +1,255 @@
+generator client {
+    provider               = "prisma-client"
+    output                 = "../generated/prisma"
+    generatedFileExtension = "cts"
+    importFileExtension    = "cts"
+    moduleFormat           = "cjs"
+}
+
+datasource db {
+    provider = "postgresql"
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains an expression index which requires additional setup for migrations. Visit https://pris.ly/d/expression-indexes for more info.
+model alert_email_recipients {
+    id         Int      @id @default(autoincrement())
+    email      String   @db.VarChar(254)
+    created_at DateTime @default(now()) @db.Timestamptz(6)
+}
+
+model channel_events {
+    id              Int       @id @default(autoincrement())
+    channel_id      Int
+    event_type      String    @db.VarChar(50)
+    previous_status String?   @db.VarChar(20)
+    current_status  String?   @db.VarChar(20)
+    bitrate         Int?
+    message         String?
+    created_at      DateTime? @default(now()) @db.Timestamptz(6)
+    channels        channels  @relation(fields: [channel_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+model channel_ping_results {
+    id            BigInt   @id @default(autoincrement())
+    channel_name  String   @db.VarChar(255)
+    ip_address    String   @db.VarChar(253)
+    status        String   @db.VarChar(10)
+    latency_ms    Decimal  @default(0) @db.Decimal(10, 3)
+    checked_at    DateTime @db.Timestamptz(6)
+    received_at   DateTime @default(now()) @db.Timestamptz(6)
+    remote_address String? @db.VarChar(45)
+
+    @@index([channel_name, checked_at(sort: Desc)], map: "channel_ping_results_channel_time_idx")
+    @@index([ip_address, checked_at(sort: Desc)], map: "channel_ping_results_ip_time_idx")
+    @@index([checked_at(sort: Desc)], map: "channel_ping_results_checked_at_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model channel_tbs_mappings {
+    id            BigInt      @id @default(autoincrement())
+    channel_id    Int
+    label         String      @db.VarChar(120)
+    tbs_device_id String      @db.VarChar(64)
+    tbs_mid       String      @db.VarChar(128)
+    tbs_mod       String      @default("cdn") @db.VarChar(16)
+    created_at    DateTime    @default(now()) @db.Timestamptz(6)
+    updated_at    DateTime    @default(now()) @db.Timestamptz(6)
+    channels      channels    @relation(fields: [channel_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+    tbs_devices   tbs_devices @relation(fields: [tbs_device_id], references: [id], onUpdate: NoAction)
+
+    @@unique([channel_id, label])
+    @@unique([channel_id, tbs_device_id, tbs_mod, tbs_mid])
+    @@index([tbs_device_id, tbs_mod, tbs_mid], map: "channel_tbs_mappings_device_idx")
+}
+
+model channels {
+    id                   Int                    @id @default(autoincrement())
+    name                 String                 @db.VarChar(255)
+    url                  String
+    broadcaster          String?                @db.VarChar(100)
+    location             String?                @db.VarChar(100)
+    category             String?                @db.VarChar(100)
+    owner_team           String?                @db.VarChar(100)
+    priority             String?                @default("normal") @db.VarChar(20)
+    min_bitrate          Int?                   @default(1500)
+    logo_url             String?
+    enabled              Boolean?               @default(true)
+    notes                String?
+    created_at           DateTime?              @default(now()) @db.Timestamp(6)
+    updated_at           DateTime?              @default(now()) @db.Timestamp(6)
+    preview_url          String?
+    channel_events       channel_events[]
+    channel_tbs_mappings channel_tbs_mappings[]
+    tbs_command_log      tbs_command_log[]
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model daily_subscription_counts {
+    subscription_date DateTime @id @db.Date
+    active_count      Int
+    created_at        DateTime @default(now()) @db.Timestamptz(6)
+    updated_at        DateTime @default(now()) @db.Timestamptz(6)
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model infra_check_results {
+    id                    BigInt                @id @default(autoincrement())
+    item_id               BigInt
+    checked_at            DateTime              @default(now()) @db.Timestamptz(6)
+    succeeded             Boolean
+    latency_ms            Int?
+    observed_value        Json                  @default("{}")
+    error                 String?
+    infra_monitored_items infra_monitored_items @relation(fields: [item_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+    @@index([item_id, checked_at(sort: Desc)], map: "infra_check_results_item_time_idx")
+    @@index([checked_at], map: "infra_check_results_time_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model infra_current_state {
+    item_id               BigInt                @id
+    state                 String                @default("UNKNOWN") @db.VarChar(12)
+    consecutive_failures  Int                   @default(0)
+    consecutive_successes Int                   @default(0)
+    last_checked_at       DateTime?             @db.Timestamptz(6)
+    state_changed_at      DateTime?             @db.Timestamptz(6)
+    latency_ms            Int?
+    last_error            String?
+    infra_monitored_items infra_monitored_items @relation(fields: [item_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model infra_monitored_items {
+    id                      BigInt                   @id @default(autoincrement())
+    target_id               BigInt
+    name                    String                   @db.VarChar(160)
+    check_type              String                   @db.VarChar(16)
+    check_config            Json                     @default("{}")
+    interval_seconds        Int                      @default(60)
+    failure_threshold       Int                      @default(3) @db.SmallInt
+    success_threshold       Int                      @default(2) @db.SmallInt
+    thresholds              Json                     @default("{}")
+    enabled                 Boolean                  @default(true)
+    severity                String                   @default("critical") @db.VarChar(12)
+    created_at              DateTime                 @default(now()) @db.Timestamptz(6)
+    updated_at              DateTime                 @default(now()) @db.Timestamptz(6)
+    infra_check_results     infra_check_results[]
+    infra_current_state     infra_current_state?
+    infra_incidents         infra_incidents[]
+    infra_notification_logs infra_notification_log[]
+    infra_targets           infra_targets            @relation(fields: [target_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+    @@unique([target_id, name], map: "infra_monitored_items_target_name_unique")
+    @@index([enabled, interval_seconds], map: "infra_monitored_items_due_idx")
+    @@index([target_id], map: "infra_monitored_items_target_idx")
+}
+
+model infra_incidents {
+    id                      BigInt                   @id @default(autoincrement())
+    item_id                 BigInt
+    severity                String                   @db.VarChar(12)
+    opened_at               DateTime                 @default(now()) @db.Timestamptz(6)
+    acknowledged_by         String?                  @db.VarChar(160)
+    acknowledged_at         DateTime?                @db.Timestamptz(6)
+    resolved_at             DateTime?                @db.Timestamptz(6)
+    last_reminded_at        DateTime?                @db.Timestamptz(6)
+    infra_monitored_items   infra_monitored_items    @relation(fields: [item_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+    infra_notification_logs infra_notification_log[]
+
+    @@index([item_id, opened_at(sort: Desc)], map: "infra_incidents_item_history_idx")
+    @@index([opened_at(sort: Desc)], map: "infra_incidents_opened_at_idx")
+}
+
+model infra_notification_log {
+    id                    BigInt                 @id @default(autoincrement())
+    incident_id           BigInt?
+    item_id               BigInt?
+    notification_type     String                 @db.VarChar(24)
+    channel               String                 @db.VarChar(12)
+    succeeded             Boolean
+    error                 String?
+    created_at            DateTime               @default(now()) @db.Timestamptz(6)
+    infra_incidents       infra_incidents?       @relation(fields: [incident_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+    infra_monitored_items infra_monitored_items? @relation(fields: [item_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+    @@index([incident_id, created_at(sort: Desc)], map: "infra_notification_log_incident_idx")
+    @@index([created_at(sort: Desc)], map: "infra_notification_log_created_at_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model infra_targets {
+    id                          BigInt                  @id @default(autoincrement())
+    name                        String                  @db.VarChar(160)
+    target_type                 String                  @db.VarChar(32)
+    address                     String                  @db.VarChar(253)
+    vendor                      String?                 @db.VarChar(100)
+    group_name                  String?                 @db.VarChar(120)
+    parent_target_id            BigInt?
+    enabled                     Boolean                 @default(true)
+    snmp_version                String?                 @db.VarChar(8)
+    snmp_credentials_ciphertext String?
+    created_at                  DateTime                @default(now()) @db.Timestamptz(6)
+    updated_at                  DateTime                @default(now()) @db.Timestamptz(6)
+    infra_monitored_items       infra_monitored_items[]
+    infra_targets               infra_targets?          @relation("infra_targetsToinfra_targets", fields: [parent_target_id], references: [id], onUpdate: NoAction)
+    other_infra_targets         infra_targets[]         @relation("infra_targetsToinfra_targets")
+
+    @@index([enabled, name], map: "infra_targets_enabled_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains an expression index which requires additional setup for migrations. Visit https://pris.ly/d/expression-indexes for more info.
+model subscription_report_recipients {
+    id         Int      @id @default(autoincrement())
+    email      String   @db.VarChar(254)
+    created_at DateTime @default(now()) @db.Timestamptz(6)
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model tbs_command_log {
+    id              BigInt    @id @default(autoincrement())
+    tbs_device_id   String    @db.VarChar(64)
+    tbs_device_name String    @db.VarChar(120)
+    channel_id      Int?
+    tbs_mid         String    @db.VarChar(128)
+    tbs_mod         String    @db.VarChar(16)
+    command         String    @db.VarChar(16)
+    requested_by    Int?
+    status          String    @default("pending") @db.VarChar(12)
+    result_summary  String?
+    error_summary   String?
+    requested_at    DateTime  @default(now()) @db.Timestamptz(6)
+    completed_at    DateTime? @db.Timestamptz(6)
+    mapping_label   String?   @db.VarChar(120)
+    channels        channels? @relation(fields: [channel_id], references: [id], onUpdate: NoAction)
+    users           users?    @relation(fields: [requested_by], references: [id], onUpdate: NoAction)
+
+    @@index([channel_id, requested_at(sort: Desc)], map: "tbs_command_log_channel_time_idx")
+    @@index([tbs_device_id, requested_at(sort: Desc)], map: "tbs_command_log_device_time_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model tbs_devices {
+    id                     String                 @id @db.VarChar(64)
+    name                   String                 @db.VarChar(120)
+    host                   String                 @db.VarChar(2048)
+    credentials_ciphertext String
+    is_active              Boolean                @default(true)
+    created_at             DateTime               @default(now()) @db.Timestamptz(6)
+    updated_at             DateTime               @default(now()) @db.Timestamptz(6)
+    channel_tbs_mappings   channel_tbs_mappings[]
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model users {
+    id              Int               @id @default(autoincrement())
+    username        String            @unique @db.VarChar(100)
+    password_hash   String
+    role            String?           @default("USER") @db.VarChar(20)
+    enabled         Boolean?          @default(true)
+    created_at      DateTime?         @default(now()) @db.Timestamp(6)
+    token_version   Int               @default(0)
+    tbs_command_log tbs_command_log[]
+}

@@ -1,67 +1,72 @@
-const pool = require("../config/db");
+const prisma = require("../config/prisma");
 
-const CHANNEL_SELECT = `
-  SELECT c.*,
-    COALESCE((
-      SELECT json_agg(
-        json_build_object(
-          'id', m.id,
-          'label', m.label,
-          'tbs_device_id', m.tbs_device_id,
-          'tbs_device_name', d.name,
-          'tbs_mid', m.tbs_mid,
-          'tbs_mod', m.tbs_mod
-        )
-        ORDER BY m.label, m.id
-      )
-      FROM channel_tbs_mappings m
-      JOIN tbs_devices d ON d.id = m.tbs_device_id
-      WHERE m.channel_id = c.id
-    ), '[]'::json) AS tbs_mappings
-  FROM channels c
-`;
+const CHANNEL_INCLUDE = {
+  channel_tbs_mappings: {
+    include: {
+      tbs_devices: {
+        select: { name: true },
+      },
+    },
+    orderBy: [{ label: "asc" }, { id: "asc" }],
+  },
+};
+
+function formatChannel(channel) {
+  if (!channel) return null;
+  const { channel_tbs_mappings, ...channelFields } = channel;
+  return {
+    ...channelFields,
+    tbs_mappings: (channel_tbs_mappings || []).map((mapping) => ({
+      id: mapping.id,
+      label: mapping.label,
+      tbs_device_id: mapping.tbs_device_id,
+      tbs_device_name: mapping.tbs_devices?.name,
+      tbs_mid: mapping.tbs_mid,
+      tbs_mod: mapping.tbs_mod,
+    })),
+  };
+}
 
 async function getChannelByIdWithClient(client, id) {
-  const result = await client.query(
-    `${CHANNEL_SELECT} WHERE c.id = $1`,
-    [id],
-  );
-  return result.rows[0];
+  const channel = await client.channels.findUnique({
+    where: { id: Number(id) },
+    include: CHANNEL_INCLUDE,
+  });
+  return formatChannel(channel);
 }
 
 async function insertTbsMappings(client, channelId, mappings = []) {
-  for (const mapping of mappings) {
-    await client.query(
-      `
-      INSERT INTO channel_tbs_mappings
-        (channel_id, label, tbs_device_id, tbs_mid, tbs_mod)
-      VALUES ($1, $2, $3, $4, $5)
-      `,
-      [
-        channelId,
-        mapping.label,
-        mapping.tbs_device_id,
-        mapping.tbs_mid,
-        mapping.tbs_mod,
-      ],
-    );
-  }
+  if (mappings.length === 0) return;
+  await client.channel_tbs_mappings.createMany({
+    data: mappings.map((mapping) => ({
+      channel_id: channelId,
+      label: mapping.label,
+      tbs_device_id: mapping.tbs_device_id,
+      tbs_mid: mapping.tbs_mid,
+      tbs_mod: mapping.tbs_mod,
+    })),
+  });
 }
 
 async function getAllChannels() {
-  const result = await pool.query(`${CHANNEL_SELECT} ORDER BY c.name`);
-  return result.rows;
+  const channels = await prisma.channels.findMany({
+    include: CHANNEL_INCLUDE,
+    orderBy: { name: "asc" },
+  });
+  return channels.map(formatChannel);
 }
 
 async function getEnabledChannels() {
-  const result = await pool.query(
-    `${CHANNEL_SELECT} WHERE c.enabled IS TRUE ORDER BY c.name`,
-  );
-  return result.rows;
+  const channels = await prisma.channels.findMany({
+    where: { enabled: true },
+    include: CHANNEL_INCLUDE,
+    orderBy: { name: "asc" },
+  });
+  return channels.map(formatChannel);
 }
 
 async function getChannelById(id) {
-  return getChannelByIdWithClient(pool, id);
+  return getChannelByIdWithClient(prisma, Number(id));
 }
 
 async function getTbsMappingForChannel({
@@ -71,142 +76,92 @@ async function getTbsMappingForChannel({
   mod,
   label,
 }) {
-  const result = await pool.query(
-    `
-    SELECT id, channel_id, label, tbs_device_id, tbs_mid, tbs_mod
-    FROM channel_tbs_mappings
-    WHERE channel_id = $1
-      AND tbs_device_id = $2
-      AND tbs_mid = $3
-      AND tbs_mod = $4
-      AND label = $5
-    `,
-    [channelId, deviceId, mid, mod, label],
-  );
-  return result.rows[0] || null;
+  return prisma.channel_tbs_mappings.findFirst({
+    where: {
+      channel_id: Number(channelId),
+      tbs_device_id: deviceId,
+      tbs_mid: mid,
+      tbs_mod: mod,
+      label,
+    },
+  });
 }
 
 async function createChannel(channel) {
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    const result = await client.query(
-      `
-      INSERT INTO channels (
-        name, url, broadcaster, location, min_bitrate, logo_url, enabled,
-        priority, category, owner_team, notes, preview_url
-      )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-      RETURNING id
-      `,
-      [
-        channel.name,
-        channel.url,
-        channel.broadcaster,
-        channel.location,
-        channel.min_bitrate,
-        channel.logo_url,
-        channel.enabled ?? true,
-        channel.priority ?? "normal",
-        channel.category,
-        channel.owner_team,
-        channel.notes,
-        channel.preview_url,
-      ],
-    );
-    const channelId = result.rows[0].id;
-    await insertTbsMappings(client, channelId, channel.tbs_mappings);
-    const savedChannel = await getChannelByIdWithClient(client, channelId);
-    await client.query("COMMIT");
-    return savedChannel;
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-  }
+  return prisma.$transaction(async (transaction) => {
+    const created = await transaction.channels.create({
+      data: {
+        name: channel.name,
+        url: channel.url,
+        broadcaster: channel.broadcaster,
+        location: channel.location,
+        min_bitrate: channel.min_bitrate,
+        logo_url: channel.logo_url,
+        enabled: channel.enabled ?? true,
+        priority: channel.priority ?? "normal",
+        category: channel.category,
+        owner_team: channel.owner_team,
+        notes: channel.notes,
+        preview_url: channel.preview_url,
+      },
+      select: { id: true },
+    });
+    await insertTbsMappings(transaction, created.id, channel.tbs_mappings);
+    return getChannelByIdWithClient(transaction, created.id);
+  });
 }
 
 async function updateChannel(id, channel, mappingsProvided = false) {
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    const result = await client.query(
-      `
-      UPDATE channels
-      SET name = $1,
-          url = $2,
-          broadcaster = $3,
-          location = $4,
-          min_bitrate = $5,
-          logo_url = $6,
-          enabled = $7,
-          priority = $8,
-          category = $9,
-          owner_team = $10,
-          notes = $11,
-          preview_url = $12,
-          updated_at = NOW()
-      WHERE id = $13
-      RETURNING id
-      `,
-      [
-        channel.name,
-        channel.url,
-        channel.broadcaster,
-        channel.location,
-        channel.min_bitrate,
-        channel.logo_url,
-        channel.enabled,
-        channel.priority,
-        channel.category,
-        channel.owner_team,
-        channel.notes,
-        channel.preview_url,
-        id,
-      ],
-    );
+  const channelId = Number(id);
+  return prisma.$transaction(async (transaction) => {
+    const exists = await transaction.channels.findUnique({
+      where: { id: channelId },
+      select: { id: true },
+    });
+    if (!exists) return null;
 
-    if (result.rowCount === 0) {
-      await client.query("ROLLBACK");
-      return null;
-    }
+    await transaction.channels.update({
+      where: { id: channelId },
+      data: {
+        name: channel.name,
+        url: channel.url,
+        broadcaster: channel.broadcaster,
+        location: channel.location,
+        min_bitrate: channel.min_bitrate,
+        logo_url: channel.logo_url,
+        enabled: channel.enabled,
+        priority: channel.priority,
+        category: channel.category,
+        owner_team: channel.owner_team,
+        notes: channel.notes,
+        preview_url: channel.preview_url,
+        updated_at: new Date(),
+      },
+    });
 
     if (mappingsProvided) {
-      await client.query(
-        "DELETE FROM channel_tbs_mappings WHERE channel_id = $1",
-        [id],
-      );
-      await insertTbsMappings(client, id, channel.tbs_mappings);
+      await transaction.channel_tbs_mappings.deleteMany({
+        where: { channel_id: channelId },
+      });
+      await insertTbsMappings(transaction, channelId, channel.tbs_mappings);
     }
 
-    const savedChannel = await getChannelByIdWithClient(client, id);
-    await client.query("COMMIT");
-    return savedChannel;
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-  }
+    return getChannelByIdWithClient(transaction, channelId);
+  });
 }
 
 async function setChannelEnabled(id, enabled) {
-  const result = await pool.query(
-    `
-    UPDATE channels
-    SET enabled = $1, updated_at = NOW()
-    WHERE id = $2
-    RETURNING *
-    `,
-    [enabled, id],
-  );
-  if (!result.rows[0]) return undefined;
-  return getChannelById(result.rows[0].id);
+  const channelId = Number(id);
+  const updated = await prisma.channels.updateMany({
+    where: { id: channelId },
+    data: { enabled, updated_at: new Date() },
+  });
+  if (updated.count === 0) return undefined;
+  return getChannelById(channelId);
 }
 
 async function deleteChannel(id) {
-  await pool.query("DELETE FROM channels WHERE id = $1", [id]);
+  await prisma.channels.deleteMany({ where: { id: Number(id) } });
 }
 
 module.exports = {

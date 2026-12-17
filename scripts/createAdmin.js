@@ -1,42 +1,36 @@
+require("dotenv").config();
 const bcrypt = require("bcryptjs");
-
-const { Pool } = require("pg");
-// const database_url =
-//   "DATABASE_URL=postgresql://neondb_owner:npg_XQbufI3YnA1O@ep-orange-darkness-aoy5mlqj-pooler.c-2.ap-southeast-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require";
-
-// const pool = new Pool({
-//   connectionString: database_url,
-
-//   connectionTimeoutMillis: 5000,
-//   idleTimeoutMillis: 10000,
-//   max: 10,
-// });
+const prisma = require("../config/prisma");
 
 async function createAdmin() {
-  const password = "81Uh.I8C";
+  const username = process.env.ADMIN_USERNAME;
+  const password = process.env.ADMIN_PASSWORD;
+  if (!username || !password) {
+    throw new Error("ADMIN_USERNAME and ADMIN_PASSWORD are required");
+  }
+  if (password.length < 8) {
+    throw new Error("ADMIN_PASSWORD must be at least 8 characters");
+  }
 
   const hash = await bcrypt.hash(password, 10);
-
-//   console.log(hash)
-
-//   await pool.query(
-//     `
-//     INSERT INTO users
-//     (
-//       username,
-//       password_hash
-//     )
-//     VALUES
-//     (
-//       $1,$2
-//     )
-//     `,
-//     ["bankim", hash],
-//   );
-
-//   console.log("Admin created");
-
-//   process.exit();
+  await prisma.users.upsert({
+    where: { username },
+    update: { password_hash: hash, role: "SUPER_ADMIN", enabled: true },
+    create: {
+      username,
+      password_hash: hash,
+      role: "SUPER_ADMIN",
+      enabled: true,
+    },
+  });
+  console.log("Admin account is ready.");
 }
 
-createAdmin();
+createAdmin()
+  .catch((error) => {
+    console.error("Admin provisioning failed:", error.message);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    await prisma.$disconnect();
+  });

@@ -2,7 +2,7 @@ const express = require("express");
 const bcrypt = require("bcrypt");
 const jwt = require("jsonwebtoken");
 
-const pool = require("../config/db");
+const prisma = require("../config/prisma");
 const authenticatedToken = require("../middleware/authMiddleware");
 
 const router = express.Router();
@@ -14,16 +14,9 @@ router.post("/login", async (req, res) => {
       return res.status(400).json({ error: "Username and password are required" });
     }
 
-    const result = await pool.query(
-      `
-      SELECT *
-      FROM users
-      WHERE username = $1
-      `,
-      [username],
-    );
-
-    const user = result.rows[0];
+    const user = await prisma.users.findUnique({
+      where: { username },
+    });
 
     if (!user || user.enabled === false) {
       return res.status(401).json({

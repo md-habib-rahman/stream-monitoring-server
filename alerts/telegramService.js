@@ -25,7 +25,7 @@ function splitMessage(text, max = MAX_LEN) {
   return chunks;
 }
 
-async function sendTelegram(text) {
+async function sendTelegram(text, options = {}) {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_CHAT_ID;
 
@@ -38,16 +38,21 @@ async function sendTelegram(text) {
 
   let allSent = true;
 
-  for (const chunk of splitMessage(text)) {
+  const chunks = splitMessage(text);
+  for (const [index, chunk] of chunks.entries()) {
     try {
+      const payload = {
+        chat_id: chatId,
+        text: chunk,
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+      };
+      if (options.replyMarkup && index === chunks.length - 1) {
+        payload.reply_markup = options.replyMarkup;
+      }
       await axios.post(
         `https://api.telegram.org/bot${token}/sendMessage`,
-        {
-          chat_id: chatId,
-          text: chunk,
-          parse_mode: "HTML",
-          disable_web_page_preview: true,
-        },
+        payload,
         { timeout: 10000 },
       );
     } catch (error) {
@@ -69,7 +74,55 @@ async function sendTelegram(text) {
   return allSent;
 }
 
+async function answerCallbackQuery(callbackQueryId, text) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) {
+    console.error("Telegram error: TELEGRAM_BOT_TOKEN missing");
+    return false;
+  }
+
+  try {
+    await axios.post(
+      `https://api.telegram.org/bot${token}/answerCallbackQuery`,
+      { callback_query_id: callbackQueryId, text },
+      { timeout: 10000 },
+    );
+    return true;
+  } catch (error) {
+    console.error(
+      "Telegram callback error:",
+      error.response?.data?.description || error.message,
+    );
+    return false;
+  }
+}
+
+async function removeInlineKeyboard(chatId, messageId) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) {
+    console.error("Telegram error: TELEGRAM_BOT_TOKEN missing");
+    return false;
+  }
+
+  try {
+    await axios.post(
+      `https://api.telegram.org/bot${token}/editMessageReplyMarkup`,
+      { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } },
+      { timeout: 10000 },
+    );
+    return true;
+  } catch (error) {
+    console.error(
+      "Telegram keyboard update error:",
+      error.response?.data?.description || error.message,
+    );
+    return false;
+  }
+}
+
 module.exports = {
   sendTelegram,
   splitMessage,
+  answerCallbackQuery,
+  removeInlineKeyboard,
 };

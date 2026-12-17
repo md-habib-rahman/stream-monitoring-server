@@ -2,7 +2,7 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const http = require("http");
-const pool = require("./config/db");
+const prisma = require("./config/prisma");
 const streamRoutes = require("./routes/streamRoutes");
 const eventRoutes = require("./routes/eventRoutes");
 const authRoutes = require("./routes/authRoutes");
@@ -10,6 +10,7 @@ const userRoutes = require("./routes/userRoutes");
 const alertRecipientRoutes = require("./routes/alertRecipientRoutes");
 const subscriptionRoutes = require("./routes/subscriptionRoutes");
 const infrastructureRoutes = require("./routes/infrastructureRoutes");
+const pingReportRoutes = require("./routes/pingReportRoutes");
 const { createTbsRouter } = require("./routes/tbsRoutes");
 const tbsDeviceRepository = require("./repositories/tbsDeviceRepository");
 const TbsClient = require("./services/tbs/TbsClient");
@@ -51,15 +52,16 @@ io.use(async (socket, next) => {
 
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const result = await pool.query(
-      `
-      SELECT id, username, role, enabled, token_version
-      FROM users
-      WHERE id = $1
-      `,
-      [decoded.id],
-    );
-    const user = result.rows[0];
+    const user = await prisma.users.findUnique({
+      where: { id: decoded.id },
+      select: {
+        id: true,
+        username: true,
+        role: true,
+        enabled: true,
+        token_version: true,
+      },
+    });
 
     if (
       !user ||
@@ -86,10 +88,12 @@ app.use("/api/users", userRoutes);
 app.use("/api/alert-recipients", alertRecipientRoutes);
 app.use("/api/subscriptions", subscriptionRoutes);
 app.use("/api/infrastructure", infrastructureRoutes);
+app.use("/api", pingReportRoutes);
 app.use("/api/tbs", createTbsRouter({ manager: tbsManager }));
 app.use("/api/channels", streamRoutes);
 app.use("/api/upload", uploadRoutes);
 app.use("/api/events", eventRoutes);
+
 
 async function startMonitoring() {
   while (true) {
